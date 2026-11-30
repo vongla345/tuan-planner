@@ -249,6 +249,17 @@ textarea.out{width:100%;height:140px;font:12px var(--mono);border:1px solid var(
 .cal .td{border:2px solid var(--ink)}
 .refl{width:100%;min-height:84px;border:1px solid var(--line2);border-radius:8px;background:var(--ctl);padding:10px 12px;font:16px/1.5 var(--serif);resize:vertical}
 .sumline{display:flex;gap:8px;flex-wrap:wrap;padding:12px 18px}
+
+.badge{display:inline-block;background:var(--acc);color:#fff;border-radius:9px;padding:0 6px;font-size:10px;line-height:16px;margin-left:5px;vertical-align:1px}
+.btn.on .badge{background:var(--bg);color:var(--ink)}
+.jump{border:1px solid var(--line2);background:var(--paper);border-radius:var(--r);height:48px;padding:0 10px;font:13px var(--mono);box-shadow:var(--shadow);color:var(--soft)}
+.chan{padding:16px 20px;margin-bottom:10px}
+.chan>div:first-child{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.chan>div:first-child b{font:500 19px var(--disp)}
+.chan p{margin:8px 0;font-size:16px;color:var(--soft)}
+.chan ol{margin:6px 0 10px;padding-left:20px;font-size:15px;color:var(--soft)}
+.chan code{font:13px var(--mono);background:var(--h0);padding:1px 5px;border-radius:4px}
+.row2{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.row2 input{flex:1 1 220px}
 </style>
 </head>
 <body>
@@ -288,7 +299,20 @@ let state=blank();
 function adopt(d){const b=blank();state=Object.assign(b,d);state.settings=Object.assign(b.settings,d.settings||{});state.journal=state.journal||{};
   state.tasks.forEach((t,i)=>{if(t.order==null)t.order=i})}
 try{const s=localStorage.getItem(LS);if(s)adopt(JSON.parse(s))}catch(e){}
-const V=['week','lists','review'];
+/* ---------- data safety: versioned restore points ---------- */
+const APP_VERSION='2026.11.30-3';
+const SNAP=LS+'.snaps';
+function hasContent(){return state.projects.length>0||state.tasks.length>0}
+function snaps(){try{return JSON.parse(localStorage.getItem(SNAP)||'[]')}catch(e){return[]}}
+function snapshot(reason){if(!hasContent())return;let a=snaps();a.unshift({at:new Date().toISOString(),day:TODAY(),reason,data:JSON.stringify(state)});a=a.slice(0,10);
+  while(a.length){try{localStorage.setItem(SNAP,JSON.stringify(a));return}catch(e){a.pop()}}}
+function safety(){let raw=null;try{raw=localStorage.getItem(LS)}catch(e){}
+  if(raw&&state.appVersion!==APP_VERSION){snapshot('Before update '+APP_VERSION);state.appVersion=APP_VERSION;persistLocal()}
+  else if(!state.appVersion)state.appVersion=APP_VERSION;
+  if(hasContent()&&!snaps().some(x=>x.day===TODAY()))snapshot('Daily copy');
+  try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}}
+const isoWeek=k=>{const d=parse(k);const t=new Date(d.getFullYear(),d.getMonth(),d.getDate()+4-dow(k));return Math.ceil(((t-new Date(t.getFullYear(),0,1))/864e5+1)/7)};
+const V=['week','lists','deadlines','review'];
 const ui={view:V.includes(location.hash.slice(1))?location.hash.slice(1):'week',week:monday(TODAY()),focus:TODAY(),allDays:false,list:'today',range:28,showDone:{},modal:null,
   rtab:'overview',rday:TODAY(),rmonth:TODAY().slice(0,7),newWeek:null};
 const remote={ref:null,writing:false,dirty:false,status:'local',t:0};
@@ -407,12 +431,13 @@ function weekLabel(){const w=diff(monday(TODAY()),ui.week)/7;return w===0?'this 
 function header(){
   const days=[...Array(7)].map((_,i)=>add(ui.week,i));let tot=0,dn=0;
   for(const k of days)for(const x of items(k,false)){tot++;if(x.done)dn++}
+  const na=alerts().length;
   return`<header class="top"><div class="logo">tuần<i>.</i></div>
   <div class="wk"><button data-a="wk" data-d="-7" aria-label="Previous week">‹</button>
-  <div class="rng" data-a="wk" data-d="0" title="Back to this week"><b>${sd(days[0])} – ${sd(days[6])}</b><span>${weekLabel()}</span></div>
-  <button data-a="wk" data-d="7" aria-label="Next week">›</button></div></header>
+  <div class="rng" data-a="wk" data-d="0" title="Back to this week"><b>${sd(days[0])} – ${sd(days[6])}</b><span>Week ${isoWeek(ui.week)} · ${weekLabel()}</span></div>
+  <button data-a="wk" data-d="7" aria-label="Next week">›</button></div><input type="date" class="jump" data-jump value="${ui.focus}" aria-label="Jump to a date" title="Jump to a date"></header>
   <div class="bar2"><span class="status" id="status">${statusText()}</span>
-  ${V.map((v,i)=>`<button class="btn ${ui.view===v?'on':''}" data-a="view" data-v="${v}">${['Week','Lists','Review'][i]}</button>`).join('')}
+  ${V.map((v,i)=>`<button class="btn ${ui.view===v?'on':''}" data-a="view" data-v="${v}">${['Week','Lists','Deadlines','Review'][i]}${v==='deadlines'&&na?`<span class="badge">${na}</span>`:''}</button>`).join('')}
   <button class="btn" data-a="settings" aria-label="Settings">⚙</button></div>
   <div class="prog"><div class="track"><i style="width:${pct(dn,tot)}%"></i></div><span class="mono">${dn}/${tot} · ${pct(dn,tot)}%</span></div>`}
 function statusText(){return{local:'Saved in this browser',connecting:'Connecting…',synced:'Synced to your account',saving:'Saving…',offline:'Offline · saved on this device',full:'Storage full · see Settings'}[remote.status]}
@@ -457,7 +482,7 @@ function weekView(){
   if(!days.includes(ui.focus))ui.focus=days.includes(today)?today:days[0];
   const tabs=days.map(k=>{const it=items(k,false),d=it.filter(x=>x.done).length;
     return`<button class="day ${!ui.allDays&&k===ui.focus?'on':''} ${k===today?'today':''} ${it.length&&d===it.length?'full':''}" data-a="focus" data-k="${k}" data-dropday="${k}"><span>${DN[dow(k)]}</span><b>${parse(k).getDate()}</b><i>${it.length?d+'/'+it.length:'·'}</i></button>`}).join('');
-  return newWeekCard()+alertBox()+`<div class="lbl">${weekLabel()}</div>
+  return newWeekCard()+backupNudge()+alertBox()+`<div class="lbl">Week ${isoWeek(ui.week)} · ${sd(days[0])} – ${sd(days[6])} · ${weekLabel()}</div>
   <div class="focusline">${ui.allDays?`Showing the whole week · <a data-a="all">focus one day</a>`:`Focusing <b>${DNL[dow(ui.focus)]}</b>${ui.focus===today?' (today)':''} · <a data-a="all">show all days</a>`}<span class="hint dhint" style="margin-left:8px">· drag ⠿ onto a day to move (on phone: ✎ → Move)</span></div>
   <div class="days">${tabs}</div>${ui.allDays?days.map(k=>dayPanel(k,k!==today)).join(''):dayPanel(ui.focus)}`+projectsBlock()}
 function projectsBlock(){
@@ -591,9 +616,69 @@ function monthReview(ym){const today=TODAY(),a=ym+'-01',b=monthEnd(ym),end=b<tod
   ${fin.length?`<div class="lbl">Finished this month</div><div class="panel plain">${fin.map(t=>taskRow(t,{nodrag:true})).join('')}</div>`:''}
   ${journalBox(ym,'Reflection for '+MOL[+ym.slice(5)-1])}`}
 
+/* deadlines + reminder channels */
+function gcal(title,date,time,details){const D=date.replace(/-/g,'');let dates;
+  if(time){const[h,mi]=time.split(':').map(Number);const e=parse(date);e.setHours(h,mi+30);dates=D+'T'+pad(h)+pad(mi)+'00/'+key(e).replace(/-/g,'')+'T'+pad(e.getHours())+pad(e.getMinutes())+'00'}
+  else dates=D+'/'+add(date,1).replace(/-/g,'');
+  let tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone}catch(e){}
+  return'https://calendar.google.com/calendar/render?action=TEMPLATE&text='+encodeURIComponent(title)+'&dates='+dates+(details?'&details='+encodeURIComponent(details):'')+(tz?'&ctz='+encodeURIComponent(tz):'')}
+function backupNudge(){if(window.claude||ui.hideNudge||!hasContent())return'';const lb=state.lastBackup;if(lb&&diff(lb,TODAY())<7)return'';
+  return`<div class="card sumline" style="align-items:center;margin-bottom:6px"><span style="flex:1;min-width:220px;font-size:15px;color:var(--soft)">Your plan lives only in this browser. Last backup: <b>${lb?sd(lb):'never'}</b>. A weekly backup file keeps it safe if the browser clears its data.</span><button class="btn" data-a="backup">Download backup</button><button class="btn ghost" data-a="nudge-later">Later</button></div>`}
+function deadlinesView(){const today=TODAY(),eow=add(monday(today),6),rd=state.settings.remind;
+  const rows=[];
+  for(const t of state.tasks){if(!live(t)||t.kind!=='once'||!t.due||t.doneAt)continue;rows.push({t,p:proj(t.projectId),due:t.due,time:t.dueTime||'',n:diff(today,t.due)})}
+  for(const p of state.projects){if(p.archived||!p.end||p.end<today)continue;rows.push({p,due:p.end,time:'',n:diff(today,p.end)})}
+  rows.sort((a,b)=>a.due<b.due?-1:a.due>b.due?1:a.time<b.time?-1:1);
+  const G=[['Overdue',r=>r.n<0],['Today',r=>r.n===0],['Rest of this week',r=>r.n>0&&r.due<=eow],['Next 2 weeks',r=>r.due>eow&&r.n<=14],['Later',r=>r.n>14]];
+  const row=r=>{const t=r.t,p=r.p,n=r.n,rem=t?(t.remind??rd):rd;
+    const txt=n<0?`${plural(-n,'day')} overdue`:n===0?(r.time?'today '+r.time:'today'):n===1?'tomorrow':`in ${n} days`;
+    const cls=n<0?'late':n<=rem?'warn':'';
+    const title=t?t.title:'Project ends: '+p.name;
+    const prog=t&&hasDays(t)?` · ${Object.keys(t.days).filter(d=>rawDone(t,d)).length}/${Object.keys(t.days).length} work days done`:'';
+    return`<div class="item">${t?`<button class="cb" data-a="tog-task" data-id="${t.id}" aria-label="Mark done"></button>`:`<span class="rep" title="Project end">◆</span>`}
+    <div class="it-body"><div class="it-proj"><span class="dot" style="--c:${esc(p?p.color:'')}"></span>${esc(p?p.name:'No project')}${t&&t.flag?' · <span class="flag">⚑ flagged</span>':''}</div>
+    <div class="it-title" data-a="${t?'open-task':'edit-proj'}" data-id="${t?t.id:p.id}">${esc(title)}${t&&t.priority?` <span class="pri">${'!'.repeat(t.priority)}</span>`:''}</div>
+    <div class="it-note" style="font-style:normal;font-size:14px">${esc(DNL[dow(r.due)]+', '+sd(r.due)+(r.time?' at '+r.time:''))} · reminds ${plural(rem,'day')} before${prog}</div></div>
+    <div class="it-side"><span class="chip ${cls}">${esc(txt)}</span><a class="chip link" href="${esc(gcal((p?'['+p.name+'] ':'')+title,r.due,r.time,t?t.notes:''))}" target="_blank" rel="noopener">Google Cal ↗</a></div></div>`};
+  const body=G.map(([name,f])=>{const g=rows.filter(f);return g.length?`<div class="grp">${name} · ${g.length}</div>`+g.map(row).join(''):''}).join('');
+  const c=tg(),nOk='Notification' in window,s=state.settings;
+  const nPerm=nOk?Notification.permission:'unsupported';
+  return`<div class="lbl">Deadlines</div><div class="kpis"><div class="card kpi"><b>${rows.filter(r=>r.n<0).length}</b><span>Overdue</span></div><div class="card kpi"><b>${rows.filter(r=>r.n>=0&&r.due<=eow).length}</b><span>This week</span></div><div class="card kpi"><b>${rows.filter(r=>r.n>=0&&r.n<=14).length}</b><span>Next 14 days</span></div><div class="card kpi"><b>${rows.length}</b><span>All open</span></div></div>
+  <div class="panel plain" style="margin-top:12px">${body||'<div class="empty">No open deadlines. Add a deadline to a one-time task, or an end date to a project.</div>'}</div>
+  <div class="lbl">Reminder channels</div>
+  <div class="card chan"><div><b>In the app</b><span class="chip ok">always on</span></div><p>A “Coming up” box on the Week page and a red count on the Deadlines tab, starting <input type="number" min="0" max="30" data-s="remind" value="${s.remind}" aria-label="Days ahead" style="${field};width:70px;min-height:34px"> days before each deadline (change per task in its editor).</p></div>
+  <div class="card chan"><div><b>Telegram</b>${c.token&&c.chat?`<span class="chip ok">connected</span>`:`<span class="chip">not set up</span>`}</div>
+  <p>A message on your phone with today’s tasks and upcoming deadlines. Free, works on iPhone and Android.</p>
+  <ol><li>In Telegram, open <b>@BotFather</b>, send <code>/newbot</code>, follow the steps and copy the token.</li><li>Open your new bot and send it any message (e.g. “hi”).</li><li>Paste the token below and press <b>Find my chat ID</b>.</li></ol>
+  <div class="row2"><input type="password" data-tg="token" value="${esc(c.token)}" placeholder="Bot token, e.g. 123456:ABC…" aria-label="Telegram bot token" autocomplete="off" style="${field}"><button class="btn" data-a="tg-find">Find my chat ID</button></div>
+  <div class="row2"><input type="text" data-tg="chat" value="${esc(c.chat)}" placeholder="Chat ID" aria-label="Telegram chat ID" style="${field}"><button class="btn" data-a="tg-test">Send test</button><button class="btn" data-a="tg-send">Send digest now</button></div>
+  <label class="chk" style="margin-top:10px"><input type="checkbox" data-a="tg-daily" ${c.daily?'checked':''}> Send a daily digest after <input type="time" data-tg="time" value="${esc(c.time)}" style="${field};min-height:34px;width:120px" aria-label="Digest time"></label>
+  <p class="hint">The digest goes out the first time this planner is open (any tab, any device using this browser) after that time each day — keep it as a pinned tab or home-screen app. The token stays in this browser only, never in backups.${window.claude?' Inside Claude, Telegram is blocked; use the GitHub version.':''}</p></div>
+  <div class="card chan"><div><b>Phone calendar</b><span class="chip">iPhone · Android · Mac</span></div>
+  <p>Calendar alerts work even when the planner is closed. Download the calendar file and open it on your phone (<i>Add All</i>), or press <b>Google Cal ↗</b> on any deadline above — Google Calendar then notifies your phone.</p>
+  <label class="chk"><input type="checkbox" data-a="s-icsrep" ${s.icsRepeat?'checked':''}> Include repeating tasks, alert at <input type="time" data-s="icsTime" value="${esc(s.icsTime)}" style="${field};min-height:34px;width:120px" aria-label="Daily alert time"></label>
+  <div style="margin-top:10px"><button class="btn pri" data-a="s-ics">Download calendar (.ics)</button></div></div>
+  <div class="card chan"><div><b>Browser notifications</b><span class="chip ${nPerm==='granted'&&s.notify?'ok':''}">${nPerm==='granted'&&s.notify?'on':nPerm}</span></div>
+  <p>Pop-ups on your computer while a planner tab is open (checked every 10 minutes).</p>
+  <label class="chk"><input type="checkbox" data-a="s-notify" ${s.notify?'checked':''} ${nOk?'':'disabled'}> Show deadline notifications</label>
+  ${nPerm==='granted'?`<div style="margin-top:8px"><button class="btn" data-a="n-test">Test</button></div>`:''}</div>`}
+const TGK=LS+'.tg';
+function tg(){const d={token:'',chat:'',daily:false,time:'08:00',last:''};try{return Object.assign(d,JSON.parse(localStorage.getItem(TGK)||'{}'))}catch(e){return d}}
+function setTg(p){const c=Object.assign(tg(),p);try{localStorage.setItem(TGK,JSON.stringify(c))}catch(e){}return c}
+async function tgCall(method,body){const c=tg();if(!c.token.trim())throw new Error('Paste your bot token first');
+  let r;try{r=await fetch('https://api.telegram.org/bot'+c.token.trim()+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})}catch(e){throw new Error('Could not reach Telegram from this page')}
+  const j=await r.json().catch(()=>({}));if(!j.ok)throw new Error('Telegram: '+(j.description||'error'));return j.result}
+async function tgSend(text){const c=tg();if(!c.chat.trim())throw new Error('Add your chat ID first');return tgCall('sendMessage',{chat_id:c.chat.trim(),text:text.slice(0,4000),disable_web_page_preview:true})}
+function digest(){const today=TODAY(),it=items(today,true),a=alerts(),L2=['tuần. — '+DNL[dow(today)]+', '+sd(today)];
+  if(it.length){L2.push('',`Today · ${it.filter(x=>!x.done).length} to do`);for(const x of it.slice(0,20))L2.push((x.done?'✅ ':'▫️ ')+x.t.title+(x.t.target?` — ${x.t.target.amount} ${x.t.target.unit}`:'')+(x.note?` · ${x.note}`:'')+(x.overdue?' (overdue)':''))}
+  if(a.length){L2.push('','Deadlines');for(const x of a)L2.push((x.n<0?'⚠️ ':'⏰ ')+x.title+(x.p?` [${x.p.name}]`:'')+' — '+x.txt+' ('+x.date+')')}
+  if(!it.length&&!a.length)L2.push('','Nothing scheduled today.');return L2.join('\n')}
+async function tgAuto(){const c=tg();if(!c.daily||!c.token||!c.chat||c.last===TODAY())return;const now=new Date();if(pad(now.getHours())+':'+pad(now.getMinutes())<c.time)return;
+  setTg({last:TODAY()});try{await tgSend(digest())}catch(e){setTg({last:''})}}
+
 function render(){
   const y=scrollY;
-  $('#app').innerHTML=header()+(ui.view==='week'?weekView():ui.view==='lists'?listsView():reviewView())+
+  $('#app').innerHTML=header()+(ui.view==='week'?weekView():ui.view==='lists'?listsView():ui.view==='deadlines'?deadlinesView():reviewView())+
   `<p class="hint" style="margin-top:36px;text-align:center">${state.sample?'Using sample data — remove it in ⚙ Settings. ':''}Everything saves automatically.</p>`;
   scrollTo(0,y);renderModal()}
 function renderStatus(){const s=$('#status');if(s)s.textContent=statusText()}
@@ -649,14 +734,11 @@ function settingsModal(m){const s=state.settings,nOk='Notification' in window;
   <div class="f"><label>Remind me about deadlines this many days ahead</label><input type="number" min="0" max="30" data-s="remind" value="${s.remind}"></div>
   <div class="f"><label for="s-roll">When a new week starts with unfinished items</label><select id="s-roll" data-s="rollover">${[['ask','Ask me each time'],['carry','Always carry them over'],['keep','Always leave them as missed']].map(([v,l])=>`<option value="${v}" ${s.rollover===v?'selected':''}>${l}</option>`).join('')}</select>
   <div style="margin-top:8px"><button class="btn" data-a="s-nwtest">Show the new-week prompt now</button></div></div>
-  <div class="f"><span class="l">Phone & calendar alerts</span>
-  <div class="note">Download the calendar file and open it on your iPhone or Mac (AirDrop, iCloud Drive or mail it to yourself → <i>Add All</i>). Deadlines alert ${plural(s.remind,'day')} ahead and on the day; repeating tasks alert at the time below with their daily target. Download again after big changes — events keep the same IDs, so a re-import usually updates them.</div>
-  <label class="chk" style="margin-top:10px"><input type="checkbox" data-a="s-icsrep" ${s.icsRepeat?'checked':''}> Include repeating tasks, alert at <input type="time" data-s="icsTime" value="${esc(s.icsTime)}" style="${field};min-height:36px;width:120px" aria-label="Daily alert time"></label>
-  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn pri" data-a="s-ics">Download calendar (.ics)</button></div>
-  <label class="chk" style="margin-top:12px"><input type="checkbox" data-a="s-notify" ${s.notify?'checked':''} ${nOk?'':'disabled'}> Browser notifications when this page is open</label>
-  <div class="hint">${nOk?`Permission: ${esc(Notification.permission)}. Some viewers block notifications.`:'This viewer doesn’t support browser notifications.'}</div></div>
+  <div class="f"><span class="l">Reminders</span><button class="btn" data-a="view" data-v="deadlines">Open Deadlines → reminder channels</button></div>
   <div class="f"><span class="l">Backup</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-a="s-json">Download backup (.json)</button><button class="btn" data-a="s-copy">Copy JSON</button><label class="btn" style="display:inline-flex;align-items:center">Import file<input type="file" accept=".json,application/json" data-import hidden></label></div>
-  ${m.out?`<textarea class="out" readonly>${esc(m.out)}</textarea>`:''}</div>
+  ${m.out?`<textarea class="out" readonly>${esc(m.out)}</textarea>`:''}<div class="hint">Last backup: ${state.lastBackup?sd(state.lastBackup):'never'}.</div></div>
+  <div class="f"><span class="l">Restore points · automatic</span>${snaps().map((x,i)=>`<div class="dn" style="grid-template-columns:minmax(0,1fr) auto"><span style="font-size:15px">${esc(new Date(x.at).toLocaleString())} · ${esc(x.reason)}</span><button class="btn ${m.restore===i?'pri':'ghost'}" data-a="s-restore" data-v="${i}">${m.restore===i?'Confirm restore':'Restore'}</button></div>`).join('')||'<div class="hint">None yet — one is made each day and before every update.</div>'}
+  <div class="hint">Kept in this browser: a copy each day and before each new version (last 10). Restoring saves the current data as a restore point first.</div></div>
   <div class="f"><span class="l">Data</span><div style="display:flex;gap:8px;flex-wrap:wrap">${state.sample?'<button class="btn" data-a="s-clear-sample">Remove sample data</button>':'<button class="btn" data-a="sample">Add sample data</button>'}${m.del?'<button class="btn pri" data-a="s-reset-ok">Really erase everything?</button>':'<button class="btn ghost" data-a="s-reset">Erase all</button>'}</div></div>
   <div class="mfoot"><span class="sp"></span><button class="btn pri" data-a="m-close">Done</button></div>`}
 function renderModal(focus){const m=ui.modal,box=$('#modal');if(!m){box.innerHTML='';return}
@@ -687,8 +769,8 @@ function buildIcs(){const st=new Date().toISOString().replace(/[-:]/g,'').slice(
     if(s.remind>0)alarm('-P'+s.remind+'D',`${s.remind} days left: ${p.name}`);Lx.push('END:VEVENT');n++}
   Lx.push('END:VCALENDAR');return{text:Lx.join('\r\n'),n}}
 async function offerFile(filename,data){
-  try{const dl=window.claude&&await claude.use('downloads');if(dl){await dl.save({filename,data});toast('Sent '+filename);return}}catch(e){if(e&&/declin|cancel|abort/i.test(String(e.code||e.message||'')))return}
-  if(!window.claude){try{const u=URL.createObjectURL(new Blob([data],{type:filename.endsWith('.ics')?'text/calendar':'application/json'}));const a=document.createElement('a');a.href=u;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);toast('Downloaded '+filename);return}catch(e){}}
+  try{const dl=window.claude&&await claude.use('downloads');if(dl){await dl.save({filename,data});toast('Sent '+filename);return true}}catch(e){if(e&&/declin|cancel|abort/i.test(String(e.code||e.message||'')))return false}
+  if(!window.claude){try{const u=URL.createObjectURL(new Blob([data],{type:filename.endsWith('.ics')?'text/calendar':'application/json'}));const a=document.createElement('a');a.href=u;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);toast('Downloaded '+filename);return true}catch(e){}}
   if(ui.modal){ui.modal.out=data;renderModal()}toast('Download unavailable here — the content is shown to copy')}
 
 /* ---------- notifications ---------- */
@@ -730,7 +812,7 @@ document.addEventListener('click',async e=>{
   if(!(el.tagName==='INPUT'))e.preventDefault();
   switch(a){
     case'wk':ui.week=+el.dataset.d?add(ui.week,+el.dataset.d):monday(TODAY());ui.focus=ui.week===monday(TODAY())?TODAY():ui.week;render();break;
-    case'view':ui.view=v;try{location.hash=v}catch(x){}render();scrollTo(0,0);break;
+    case'view':ui.view=v;ui.modal=null;try{location.hash=v}catch(x){}render();scrollTo(0,0);break;
     case'focus':ui.focus=k;ui.allDays=false;render();break;
     case'all':ui.allDays=!ui.allDays;render();break;
     case'tog':{const t=task(id);if(t){toggle(t,k);save()}break}
@@ -778,7 +860,16 @@ document.addEventListener('click',async e=>{
     case's-notify':if(el.checked){try{const p=await Notification.requestPermission();state.settings.notify=p==='granted';if(p!=='granted')toast('Notifications not allowed')}catch(x){state.settings.notify=false;toast('This viewer blocks notifications')}}else state.settings.notify=false;save();notifyDue();break;
     case's-icsrep':state.settings.icsRepeat=el.checked;touch();break;
     case's-ics':{const r=buildIcs();if(!r.n){toast('Nothing to export yet');break}await offerFile('tuan-planner.ics',r.text);break}
-    case's-json':await offerFile('tuan-backup-'+TODAY()+'.json',JSON.stringify(state,null,1));break;
+    case's-json':case'backup':if(await offerFile('tuan-backup-'+TODAY()+'.json',JSON.stringify(state,null,1))){state.lastBackup=TODAY();touch();render()}break;
+    case'nudge-later':ui.hideNudge=true;render();break;
+    case's-restore':{const i=+v,list=snaps(),x=list[i];if(!x)break;if(m.restore!==i){m.restore=i;renderModal();break}
+      let d;try{d=JSON.parse(x.data)}catch(er){toast('That restore point is damaged');break}snapshot('Before restore');adopt(d);state.appVersion=APP_VERSION;ui.modal=null;save();toast('Restored '+new Date(x.at).toLocaleString());break}
+    case'tg-test':try{await tgSend('✅ tuần. planner is connected. Deadline reminders will arrive here.');toast('Test message sent')}catch(er){toast(er.message)}break;
+    case'tg-send':try{await tgSend(digest());toast('Digest sent to Telegram')}catch(er){toast(er.message)}break;
+    case'tg-find':try{const u=await tgCall('getUpdates',{});const last=[...u].reverse().find(x=>(x.message||x.channel_post));if(!last){toast('Send any message to your bot first, then try again');break}
+      setTg({chat:String((last.message||last.channel_post).chat.id)});render();toast('Chat ID found')}catch(er){toast(er.message)}break;
+    case'tg-daily':setTg({daily:el.checked,last:''});tgAuto();break;
+    case'n-test':try{new Notification('tuần. planner',{body:'Notifications work. You’ll see deadlines here while a tab is open.'})}catch(er){toast('This browser blocked the notification')}break;
     case's-copy':try{await navigator.clipboard.writeText(JSON.stringify(state));toast('JSON copied')}catch(x){m.out=JSON.stringify(state);renderModal()}break;
     case's-nwtest':{const cur=monday(TODAY()),a2=add(cur,-7),b2=add(cur,-1);ui.newWeek={a:a2,b:b2,p:pending(a2,b2),remember:false};ui.modal=null;ui.view='week';render();scrollTo(0,0);if(!ui.newWeek.p.n)toast('Nothing unfinished from last week');break}
     case's-clear-sample':clearSample();toast('Sample data removed');break;
@@ -801,9 +892,11 @@ function saveModal(){const m=ui.modal,d=m.d;
 let jT;
 document.addEventListener('input',e=>{const el=e.target;
   if(el.dataset.journal){state.journal[el.dataset.journal]=el.value;if(!el.value)delete state.journal[el.dataset.journal];clearTimeout(jT);jT=setTimeout(touch,600);return}
+  if(el.dataset.tg){setTg({[el.dataset.tg]:el.value.trim(),...(el.dataset.tg==='time'?{last:''}:{})});return}
   if(el.dataset.s){const s=state.settings;if(el.dataset.s==='remind')s.remind=clamp(+el.value||0,0,30);else s[el.dataset.s]=el.value;clearTimeout(jT);jT=setTimeout(touch,500);return}
   if(el.dataset.f&&ui.modal){const tgt=ui.modal.type==='occ'?ui.modal:ui.modal.d;setPath(tgt,el.dataset.f,el.type==='number'&&el.value!==''?+el.value:el.value)}});
 document.addEventListener('change',e=>{const el=e.target;
+  if(el.hasAttribute('data-jump')&&el.value){ui.week=monday(el.value);ui.focus=el.value;ui.allDays=false;render();return}
   if(el.hasAttribute('data-val')){const t=task(el.dataset.id);if(t){setVal(t,el.dataset.k,+el.value||0);save()}}
   if(el.hasAttribute('data-import')&&el.files[0]){const fr=new FileReader();fr.onload=()=>{try{const d=JSON.parse(fr.result);if(!Array.isArray(d.projects)||!Array.isArray(d.tasks))throw 0;adopt(d);ui.modal=null;save();toast('Data imported')}catch(x){toast('That file isn’t a planner backup')}};fr.readAsText(el.files[0])}});
 document.addEventListener('keydown',e=>{
@@ -839,7 +932,6 @@ document.addEventListener('drop',e=>{const t=dropTarget(e.target);if(!t||!drag)r
     const [p]=state.projects.splice(from,1);state.projects.splice(to,0,p);save()}});
 
 /* ---------- sync with account (db) ---------- */
-const hasContent=()=>state.projects.length||state.tasks.length;
 function queueRemote(){if(!remote.ref)return;clearTimeout(remote.t);remote.t=setTimeout(pushRemote,900)}
 async function pushRemote(){if(!remote.ref)return;if(remote.writing){remote.dirty=true;return}remote.writing=true;remote.status='saving';renderStatus();
   try{await remote.ref.set({json:JSON.stringify(state),updated:state.updated});remote.status='synced'}
@@ -860,8 +952,12 @@ async function initDb(){
     ()=>{clearTimeout(timer);remote.status='offline';renderStatus()})}
   catch(e){remote.status='local';renderStatus()}}
 
-checkNewWeek();render();initDb();notifyDue();
-setInterval(()=>{const cur=monday(TODAY());if(state.lastWeek&&state.lastWeek<cur)checkNewWeek();notifyDue();if(!ui.modal&&!document.activeElement.matches('input,textarea'))render()},30*60*1000);
+/* another tab saved newer data: take it instead of overwriting it */
+window.addEventListener('storage',e=>{if(e.key!==LS||!e.newValue)return;try{const r=JSON.parse(e.newValue);if((r.updated||0)>(state.updated||0)){adopt(r);if(!ui.modal&&!(document.activeElement&&document.activeElement.matches('input,textarea')))render()}}catch(x){}});
+safety();checkNewWeek();render();initDb();notifyDue();tgAuto();
+let lastDay=TODAY();
+setInterval(()=>{const cur=monday(TODAY());if(state.lastWeek&&state.lastWeek<cur)checkNewWeek();notifyDue();tgAuto();
+  if(TODAY()!==lastDay){lastDay=TODAY();safety();if(!ui.modal&&!document.activeElement.matches('input,textarea')){ui.week=monday(lastDay);ui.focus=lastDay;render()}}},10*60*1000);
 }
 </script>
 </body>
