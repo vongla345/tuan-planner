@@ -4,6 +4,11 @@ A minimal weekly planner in a single HTML file: projects that span weeks or mont
 
 **Live:** https://vongla345.github.io/tuan-planner/
 
+## Schedule, motivation & focus
+- **Schedule:** weekly time blocks (study, deep work, class, meeting, free time, rest) or one-off blocks, linked to tasks; shown in each day and exported to the phone calendar.
+- **Motivation:** points, levels, day streaks, checkpoints, your own XP rewards, a daily quote and tip.
+- **Focus timer (▶):** 25/5 sessions that log minutes (and fill minute-based targets).
+
 ## Your data
 - Saved in your browser (`localStorage`) under this URL, so **new deploys never erase it**.
 - Before each new version and once a day, a restore point is kept (last 10) — ⚙ Settings → *Restore points*.
@@ -14,5 +19,7 @@ A minimal weekly planner in a single HTML file: projects that span weeks or mont
 - In-app: “Coming up” box + badge on the Deadlines tab.
 - Telegram: daily digest of today’s tasks and deadlines via your own bot (token stays in your browser).
 - Phone calendar: download `.ics` (deadlines + repeating tasks with alerts) or add any deadline to Google Calendar.
+- Telegram can pin the digest and keep it updated as you tick tasks off.
+- Lock screen image of today’s plan.
 - Browser notifications while a tab is open.
 - On iPhone: open the site in Safari → Share → *Add to Home Screen* to use it like an app.
