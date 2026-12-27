@@ -4,11 +4,10 @@ A minimal weekly planner in a single HTML file: projects that span weeks or mont
 
 **Live:** https://vongla345.github.io/tuan-planner/
 
-## Schedule, motivation & focus
+## Main views
 - **Week plan:** each task gets a day and a rough part of day (morning / afternoon / evening); a week calendar shows what to do each day with its deadline, daily habits hidden. Drag to re-plan.
-- **Time blocks:** weekly time blocks (study, deep work, class, meeting, free time, rest) or one-off blocks, linked to tasks; shown in each day and exported to the phone calendar.
-- **Motivation:** points, levels, day streaks, checkpoints, your own XP rewards, a daily quote and tip.
-- **Focus timer (▶):** 25/5 sessions that log minutes (and fill minute-based targets).
+- **Today:** the selected day grouped by morning / afternoon / evening, with deadlines due soon.
+- **Motivation (Review → Progress):** points, levels, day streaks, checkpoints, your own XP rewards, daily quotes.
 
 ## Your data
 - Saved in your browser (`localStorage`) under this URL, so **new deploys never erase it**.
