@@ -358,6 +358,13 @@ details.chans>summary::before{content:"▸";margin-right:2px}details.chans[open]
 
 @media(max-width:600px){.item .grip,.trow .grip,.proj .grip{display:none}.item{overflow:hidden}.it-side{flex:none;max-width:38%}.it-side .chip{white-space:normal;text-align:right;line-height:1.3}}
 @media(max-width:600px){.alerts .row .chip{flex:none;max-width:36%;white-space:normal;text-align:right}}
+
+.pc{position:relative}.pc.src{cursor:grab;border-style:dashed;border-left-style:solid}
+.pc .grab{color:var(--faint);font-size:13px;line-height:1.2}
+.pcx{position:absolute;top:2px;right:2px;border:0;background:none;color:var(--faint);width:22px;height:22px;border-radius:4px;font-size:14px;line-height:1;opacity:0}
+.pc:hover .pcx,.pc:focus-within .pcx{opacity:1}.pcx:hover{color:var(--acc);background:var(--hover)}
+@media(pointer:coarse){.pcx{opacity:.7}}
+.pc .pt{padding-right:12px}
 </style>
 </head>
 <body>
@@ -395,17 +402,17 @@ const LS='tuan.planner.v1';
 const blank=()=>({v:2,updated:0,settings:{remind:3,notify:false,rollover:'ask',icsRepeat:true,icsTime:'08:00',icsBlocks:true,blockAlert:10,streakPct:80,dayGoal:60,focusMin:25,breakMin:5,dayStart:'07:00',dayEnd:'22:00',builtinQuotes:true},projects:[],tasks:[],log:{},journal:{},lastWeek:'',blocks:[],rewards:[],quotes:[],focusLog:{}});
 let state=blank();
 function adopt(d){const b=blank();state=Object.assign(b,d);state.settings=Object.assign(b.settings,d.settings||{});state.journal=state.journal||{};
-  state.tasks.forEach((t,i)=>{if(t.order==null)t.order=i})}
+  state.tasks.forEach((t,i)=>{if(t.order==null)t.order=i;migrateSes(t)})}
 try{const s=localStorage.getItem(LS);if(s)adopt(JSON.parse(s))}catch(e){}
 /* ---------- data safety: versioned restore points ---------- */
-const APP_VERSION='2026.12.27-6';
+const APP_VERSION='2026.12.27-7';
 const SNAP=LS+'.snaps';
 function hasContent(){return state.projects.length>0||state.tasks.length>0}
 function snaps(){try{return JSON.parse(localStorage.getItem(SNAP)||'[]')}catch(e){return[]}}
-function snapshot(reason){if(!hasContent())return;let a=snaps();a.unshift({at:new Date().toISOString(),day:TODAY(),reason,data:JSON.stringify(state)});a=a.slice(0,10);
+function snapshot(reason,raw){if(!hasContent())return;let a=snaps();a.unshift({at:new Date().toISOString(),day:TODAY(),reason,data:raw||JSON.stringify(state)});a=a.slice(0,10);
   while(a.length){try{localStorage.setItem(SNAP,JSON.stringify(a));return}catch(e){a.pop()}}}
 function safety(){let raw=null;try{raw=localStorage.getItem(LS)}catch(e){}
-  if(raw&&state.appVersion!==APP_VERSION){snapshot('Before update '+APP_VERSION);state.appVersion=APP_VERSION;persistLocal()}
+  if(raw&&state.appVersion!==APP_VERSION){snapshot('Before update '+APP_VERSION,raw);state.appVersion=APP_VERSION;persistLocal()}
   else if(!state.appVersion)state.appVersion=APP_VERSION;
   if(hasContent()&&!snaps().some(x=>x.day===TODAY()))snapshot('Daily copy');
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}}
@@ -439,22 +446,43 @@ function occurs(t,k){
   if(t.skip&&t.skip[k])return false;if(t.extra&&t.extra[k]&&!t.paused)return true;return baseOccurs(t,k)}
 const lk=(t,k)=>t.kind==='once'&&!hasDays(t)?t.id+'|due':t.id+'|'+k;
 const L=(t,k)=>state.log[lk(t,k)]||{};
-function rawDone(t,k){const l=L(t,k);return t.target?(+l.v||0)>=t.target.amount:!!l.d}
+/* one-time tasks are planned as sessions: any number per day, each with its own part of day, note and checkbox */
+const SO={am:0,pm:1,eve:2,'':3};
+const isSes=t=>t.kind==='once'&&Array.isArray(t.sessions)&&t.sessions.length>0;
+const sessOf=(t,k)=>(t.sessions||[]).filter(x=>x.d===k).sort((a,b)=>SO[a.s||'']-SO[b.s||'']);
+const sesDone=(t,x)=>t.target?(+x.v||0)>=t.target.amount:!!x.done;
+const sesLabel=t=>`${t.sessions.filter(x=>t.doneAt||sesDone(t,x)).length}/${plural(t.sessions.length,'session')}`;
+function syncDays(t){if(t.kind!=='once')return;const d={};for(const x of(t.sessions||[]))d[x.d]=d[x.d]?[d[x.d],x.n].filter(Boolean).join(' · '):(x.n||'');t.days=d;delete t.dslot}
+function migrateSes(t){if(t.kind!=='once'||Array.isArray(t.sessions))return;t.sessions=[];
+  for(const k of Object.keys(t.days||{}).sort()){const l=state.log[t.id+'|'+k]||{},ds=t.dslot&&t.dslot[k];
+    t.sessions.push({id:uid(),d:k,s:ds?(ds==='any'?'':ds):(t.slot||''),n:l.n||t.days[k]||'',done:t.target?(+l.v||0)>=t.target.amount:!!l.d,v:+l.v||0});delete state.log[t.id+'|'+k]}
+  syncDays(t)}
+const doneCheck=t=>{t.doneAt=t.sessions.length&&t.sessions.every(x=>sesDone(t,x))?(t.doneAt||TODAY()):null};
+function addSes(t,d,s,n){t.sessions=t.sessions||[];t.sessions.push({id:uid(),d,s:s||'',n:n||'',done:false,v:0});syncDays(t);t.doneAt=null}
+function moveSes(t,sid,to,s){const x=(t.sessions||[]).find(y=>y.id===sid);if(!x)return false;x.d=to;if(s!==undefined)x.s=s;syncDays(t);return true}
+function rawDone(t,k){if(isSes(t)){const ss=sessOf(t,k);return ss.length>0&&ss.every(x=>sesDone(t,x))}const l=L(t,k);return t.target?(+l.v||0)>=t.target.amount:!!l.d}
 function isDone(t,k){if(t.kind==='once'){if(t.doneAt)return true;if(!hasDays(t))return false}return rawDone(t,k)}
-const allDaysDone=t=>Object.keys(t.days).every(d=>rawDone(t,d));
+const allDaysDone=t=>isSes(t)?t.sessions.every(x=>sesDone(t,x)):Object.keys(t.days).every(d=>rawDone(t,d));
 function noteFor(t,k){const l=L(t,k);if(l.n)return l.n;if(t.kind==='once')return(t.days&&t.days[k])||'';return(t.dayNotes&&t.dayNotes[dow(k)])||''}
 function setLog(t,k,patch){const id=lk(t,k);const l=Object.assign({},state.log[id],patch);for(const x in l)if(!l[x])delete l[x];if(Object.keys(l).length)state.log[id]=l;else delete state.log[id]}
-function toggle(t,k){
+function toggle(t,k,sid){
+  if(isSes(t)){const ss=sid?t.sessions.filter(x=>x.id===sid):sessOf(t,k);
+    if(t.doneAt)for(const x of t.sessions){x.done=true;if(t.target)x.v=Math.max(+x.v||0,t.target.amount)}
+    const was=ss.length&&ss.every(x=>sesDone(t,x));for(const x of ss){x.done=!was;if(t.target)x.v=was?0:t.target.amount}t.doneAt=null;doneCheck(t);return}
   if(t.kind==='once'&&!hasDays(t)){t.doneAt=t.doneAt?null:TODAY();if(t.target)setLog(t,k,{v:t.doneAt?t.target.amount:0});return}
   if(t.kind==='once'&&t.doneAt){for(const d in t.days)if(d!==k)setLog(t,d,t.target?{v:t.target.amount}:{d:1});setLog(t,k,{d:0,v:0});t.doneAt=null;return}
   const was=rawDone(t,k);setLog(t,k,t.target?{v:was?0:t.target.amount}:{d:was?0:1});
   if(t.kind==='once')t.doneAt=allDaysDone(t)?TODAY():null}
-function setVal(t,k,v){setLog(t,k,{v:Math.max(0,Math.round(v*100)/100)});
+function setVal(t,k,v,sid){
+  if(isSes(t)){const x=sid?t.sessions.find(y=>y.id===sid):sessOf(t,k)[0];if(x){x.v=Math.max(0,Math.round(v*100)/100);x.done=x.v>=t.target.amount;t.doneAt=null;doneCheck(t)}return}
+  setLog(t,k,{v:Math.max(0,Math.round(v*100)/100)});
   if(t.kind==='once')t.doneAt=hasDays(t)?(allDaysDone(t)?TODAY():null):((+L(t,k).v||0)>=t.target.amount?TODAY():null)}
 function moveLog(t,from,to){const a=t.id+'|'+from,b=t.id+'|'+to;if(state.log[a]){state.log[b]=Object.assign({},state.log[a],state.log[b]);delete state.log[a]}}
 /* move one occurrence of a task from one day to another */
-function moveOcc(t,from,to){
+function moveOcc(t,from,to,onlyOpen){
   if(from===to)return false;
+  if(isSes(t)){let n=0;for(const x of t.sessions)if(x.d===from&&!(onlyOpen&&sesDone(t,x))){x.d=to;n++}syncDays(t);return n>0}
+  if(t.kind==='once'&&!hasDays(t)){addSes(t,to,t.slot||'');return true}
   if(t.kind==='once'){
     if(!hasDays(t)){t.days={[to]:''};return true}
     const n=[t.days[to],t.days[from]].filter(Boolean).join(' · ');delete t.days[from];t.days[to]=n;if(t.dslot&&from in t.dslot){t.dslot[to]=t.dslot[from];delete t.dslot[from]}moveLog(t,from,to);return true}
@@ -468,7 +496,7 @@ const live=t=>{const p=proj(t.projectId);return!t.archived&&!(p&&p.archived)};
 function items(k,withOverdue){
   const out=[],today=TODAY();
   for(const t of state.tasks){if(!live(t))continue;
-    if(occurs(t,k))out.push(mk(t,k,false));
+    if(occurs(t,k)){if(isSes(t))for(const x of sessOf(t,k))out.push({t,k,sid:x.id,slot:x.s||'',overdue:false,done:!!t.doneAt||sesDone(t,x),note:x.n||'',v:+x.v||0});else out.push(mk(t,k,false))}
     else if(withOverdue&&k===today&&t.kind==='once'&&!t.doneAt&&t.due&&t.due<today)out.push(mk(t,k,true))}
   return out.sort((a,b)=>(a.done-b.done)||(b.overdue-a.overdue)||((b.t.flag?1:0)-(a.t.flag?1:0))||((b.t.priority||0)-(a.t.priority||0))||((a.t.order||0)-(b.t.order||0)))}
 function ruleText(t){
@@ -507,8 +535,8 @@ function pending(a,b){
       else if(t.due&&t.due<=b)due.push({id:t.id})}}
   return{rep,od,due,n:rep.length+od.length+due.length}}
 function carry(p){const today=TODAY(),cur=monday(today);
-  for(const x of p.od){const t=task(x.id);if(!t)continue;for(const k of x.ks){let to=add(k,7);if(to<today)to=today;moveOcc(t,k,to)}}
-  for(const x of p.due){const t=task(x.id);if(t&&!hasDays(t))t.days={[today]:'Carried over (was due '+sd(t.due)+')'}}
+  for(const x of p.od){const t=task(x.id);if(!t)continue;for(const k of x.ks){let to=add(k,7);if(to<today)to=today;moveOcc(t,k,to,true)}}
+  for(const x of p.due){const t=task(x.id);if(t&&!hasDays(t))addSes(t,today,t.slot||'','Carried over (was due '+sd(t.due)+')')}
   for(const x of p.rep){const t=task(x.id);if(!t)continue;
     const m={id:uid(),projectId:t.projectId,title:'Make-up · '+t.title,kind:'once',due:add(cur,6),dueTime:'',days:{[today]:'Missed: '+x.miss.map(fd).join(', ')},
       rule:{type:'daily',every:1,weekdays:[],start:today,end:''},dayNotes:{},target:t.target&&x.def>0?{amount:x.def,unit:t.target.unit}:null,remind:null,flag:false,priority:0,notes:'',created:today,order:nextOrder(),makeupOf:t.id};
@@ -561,17 +589,17 @@ function newWeekCard(){const w=ui.newWeek;if(!w)return'';const s=weekSummary(w.a
 function itemRow(x,opt){const t=x.t,p=proj(t.projectId),tg=t.target;opt=opt||{};
   const di=t.kind==='once'?dueInfo(t):null;const step=tg?(tg.amount<=10?1:tg.amount<=30?5:10):1;
   return`<div class="item ${x.done?'done':''}">
-  ${opt.nodrag?'':`<span class="grip" draggable="true" data-drag="occ" data-id="${t.id}" data-k="${x.k}" title="Drag to another day">⠿</span>`}
-  <button class="cb ${x.done?'on':''}" data-a="${x.overdue?'tog-task':'tog'}" data-id="${t.id}" data-k="${x.k}" aria-label="Mark done"></button>
-  <div class="it-body"><div class="it-proj">${opt.date?esc(fd(x.k))+' · ':''}<span class="dot" style="--c:${esc(p?p.color:'')}"></span>${esc(p?p.name:'No project')}${t.kind==='repeat'?' · ↻ '+esc(ruleText(t)):hasDays(t)?` · ${Object.keys(t.days).filter(d=>rawDone(t,d)||t.doneAt).length}/${Object.keys(t.days).length} days`:''}</div>
+  ${opt.nodrag?'':`<span class="grip" draggable="true" data-drag="occ" data-id="${t.id}" data-k="${x.k}"${x.sid?` data-sid="${x.sid}"`:''} title="Drag to another day">⠿</span>`}
+  <button class="cb ${x.done?'on':''}" data-a="${x.overdue?'tog-task':'tog'}" data-id="${t.id}" data-k="${x.k}"${x.sid?` data-sid="${x.sid}"`:''} aria-label="Mark done"></button>
+  <div class="it-body"><div class="it-proj">${opt.date?esc(fd(x.k))+' · ':''}<span class="dot" style="--c:${esc(p?p.color:'')}"></span>${esc(p?p.name:'No project')}${t.kind==='repeat'?' · ↻ '+esc(ruleText(t)):isSes(t)?` · ${sesLabel(t)}`:''}</div>
   <div class="it-title" data-a="open-task" data-id="${t.id}">${t.flag?'<span class="flag">⚑</span> ':''}${esc(t.title)}${t.priority?` <span class="pri">${'!'.repeat(t.priority)}</span>`:''}</div>
   ${x.note?`<div class="it-note">${esc(x.note)}</div>`:''}
-  ${tg?`<div class="tgt"><button data-a="inc" data-id="${t.id}" data-k="${x.k}" data-d="-${step}" aria-label="Less">−</button><input type="number" inputmode="decimal" data-val data-id="${t.id}" data-k="${x.k}" value="${x.v}" aria-label="Amount done"><span>/ ${tg.amount} ${esc(tg.unit)}</span><button data-a="inc" data-id="${t.id}" data-k="${x.k}" data-d="${step}" aria-label="More">+</button><div class="mini"><i style="width:${clamp(pct(x.v,tg.amount),0,100)}%"></i></div></div>`:''}
+  ${tg?`<div class="tgt"><button data-a="inc" data-id="${t.id}" data-k="${x.k}"${x.sid?` data-sid="${x.sid}"`:''} data-d="-${step}" aria-label="Less">−</button><input type="number" inputmode="decimal" data-val data-id="${t.id}" data-k="${x.k}"${x.sid?` data-sid="${x.sid}"`:''} value="${x.v}" aria-label="Amount done"><span>/ ${tg.amount} ${esc(tg.unit)}</span><button data-a="inc" data-id="${t.id}" data-k="${x.k}"${x.sid?` data-sid="${x.sid}"`:''} data-d="${step}" aria-label="More">+</button><div class="mini"><i style="width:${clamp(pct(x.v,tg.amount),0,100)}%"></i></div></div>`:''}
   </div><div class="it-side">${x.overdue?`<span class="chip late">${esc(di?di.txt:'overdue')}</span>`:di&&di.cls?`<span class="chip ${di.cls}">${esc(di.txt)}</span>`:''}
-<button class="ic" data-a="occ" data-id="${t.id}" data-k="${x.k}" title="Note for this day / move" aria-label="Note or move">✎</button></div></div>`}
+<button class="ic" data-a="occ" data-id="${t.id}" data-k="${x.k}"${x.sid?` data-sid="${x.sid}"`:''} title="Note for this day / move" aria-label="Note or move">✎</button></div></div>`}
 function dayPanel(k,plain){const it=items(k,true),d=it.filter(x=>x.done).length,today=TODAY();
   return`<div class="panel ${plain?'plain':''}" data-dropday="${k}"><h4><span>${DNL[dow(k)]} · ${sd(k)}${k===today?' (today)':''}</span><span>${d}/${it.length} · ${pct(d,it.length)}%</span></h4>
-  ${it.length?(it.some(x=>slotOf(x.t,x.k))?SL.map(([sl,l])=>{const g=it.filter(x=>slotOf(x.t,x.k)===sl);return g.length?`<div class="grp">${l}</div>`+g.map(x=>itemRow(x)).join(''):''}).join(''):it.map(x=>itemRow(x)).join('')):`<div class="empty">Nothing planned. Add tasks in a project below, then pick their days.</div>`}</div>`}
+  ${it.length?(it.some(x=>slotX(x))?SL.map(([sl,l])=>{const g=it.filter(x=>slotX(x)===sl);return g.length?`<div class="grp">${l}</div>`+g.map(x=>itemRow(x)).join(''):''}).join(''):it.map(x=>itemRow(x)).join('')):`<div class="empty">Nothing planned. Add tasks in a project below, then pick their days.</div>`}</div>`}
 function welcome(){const h=new Date().getHours();const g=h<12?'Good morning':h<18?'Good afternoon':'Good evening';
   return`<div class="card hello"><h2>${g}. Let’s plan your week.</h2><p>Three quick steps and your days fill themselves in.</p>
   <div class="steps"><div><b>1</b><span>Make a project — a course, an exam, a thesis. It can run for weeks or months.</span></div>
@@ -610,7 +638,7 @@ function projectsBlock(){
   `<button class="btn dashed" data-a="new-proj">+ Add project</button>`}
 function taskRow(t,opt){const di=dueInfo(t);let meta='';opt=opt||{};
   if(t.kind==='repeat')meta=`<span class="chip">${esc(ruleText(t))}${t.target?` · ${t.target.amount} ${esc(t.target.unit)}`:''}</span>`;
-  else{if(hasDays(t)){const ds=Object.keys(t.days);meta+=`<span class="chip">${ds.filter(d=>rawDone(t,d)||t.doneAt).length}/${ds.length} days</span>`}
+  else{if(isSes(t))meta+=`<span class="chip">${sesLabel(t)}</span>`;
     if(di)meta+=`<span class="chip ${di.cls}">${esc(di.date)} · ${esc(di.txt)}</span>`;else if(t.doneAt)meta+=`<span class="chip ok">done ${sd(t.doneAt)}</span>`;
     if(!t.due&&!hasDays(t)&&!t.doneAt)meta+=`<button class="chip link" data-a="open-task" data-id="${t.id}">schedule →</button>`}
   return`<div class="trow ${t.doneAt?'done':''}" data-id="${t.id}">${opt.nodrag?'':`<span class="grip" draggable="true" data-drag="task" data-id="${t.id}" title="Drag to reorder or move to another project">⠿</span>`}${t.kind==='repeat'?`<span class="rep" title="Repeating task">↻</span>`:`<button class="cb ${t.doneAt?'on':''}" data-a="tog-task" data-id="${t.id}" aria-label="Complete"></button>`}
@@ -737,7 +765,7 @@ function deadlinesView(){const today=TODAY(),eow=add(monday(today),6),rd=state.s
     const txt=n<0?`${plural(-n,'day')} overdue`:n===0?(r.time?'today '+r.time:'today'):n===1?'tomorrow':`in ${n} days`;
     const cls=n<0?'late':n<=rem?'warn':'';
     const title=t?t.title:'Project ends: '+p.name;
-    const prog=t&&hasDays(t)?` · ${Object.keys(t.days).filter(d=>rawDone(t,d)).length}/${Object.keys(t.days).length} work days done`:'';
+    const prog=t&&isSes(t)?` · ${sesLabel(t)} done`:'';
     return`<div class="item">${t?`<button class="cb" data-a="tog-task" data-id="${t.id}" aria-label="Mark done"></button>`:`<span class="rep" title="Project end">◆</span>`}
     <div class="it-body"><div class="it-proj"><span class="dot" style="--c:${esc(p?p.color:'')}"></span>${esc(p?p.name:'No project')}${t&&t.flag?' · <span class="flag">⚑ flagged</span>':''}</div>
     <div class="it-title" data-a="${t?'open-task':'edit-proj'}" data-id="${t?t.id:p.id}">${esc(title)}${t&&t.priority?` <span class="pri">${'!'.repeat(t.priority)}</span>`:''}</div>
@@ -777,7 +805,7 @@ async function tgCall(method,body){const c=tg();if(!c.token.trim())throw new Err
   const j=await r.json().catch(()=>({}));if(!j.ok)throw new Error('Telegram: '+(j.description||'error'));return j.result}
 async function tgSend(text){const c=tg();if(!c.chat.trim())throw new Error('Add your chat ID first');return tgCall('sendMessage',{chat_id:c.chat.trim(),text:text.slice(0,4000),disable_web_page_preview:true})}
 function digest(){memo=new Map();const today=TODAY(),it=items(today,true),a=alerts(),st=streakInfo(),ds=dayStats(today),L2=['tuần. — '+DNL[dow(today)]+', '+sd(today),`🔥 ${st.cur}-day streak · ${ds.pts}/${state.settings.dayGoal} pts · ${ds.d}/${ds.n} done`];
-  if(it.length){L2.push('',`Today · ${it.filter(x=>!x.done).length} to do`);const so={am:0,pm:1,eve:2,'':3};for(const x of it.slice().sort((a,b)=>so[slotOf(a.t,a.k)]-so[slotOf(b.t,b.k)]).slice(0,20))L2.push((x.done?'✅ ':'▫️ ')+(slotOf(x.t,x.k)?`[${slName(slotOf(x.t,x.k))}] `:'')+x.t.title+(x.t.target?` — ${x.t.target.amount} ${x.t.target.unit}`:'')+(x.note?` · ${x.note}`:'')+(x.overdue?' (overdue)':''))}
+  if(it.length){L2.push('',`Today · ${it.filter(x=>!x.done).length} to do`);const so={am:0,pm:1,eve:2,'':3};for(const x of it.slice().sort((a,b)=>so[slotX(a)]-so[slotX(b)]).slice(0,20))L2.push((x.done?'✅ ':'▫️ ')+(slotX(x)?`[${slName(slotX(x))}] `:'')+x.t.title+(x.t.target?` — ${x.t.target.amount} ${x.t.target.unit}`:'')+(x.note?` · ${x.note}`:'')+(x.overdue?' (overdue)':''))}
   if(a.length){L2.push('','Deadlines');for(const x of a)L2.push((x.n<0?'⚠️ ':'⏰ ')+x.title+(x.p?` [${x.p.name}]`:'')+' — '+x.txt+' ('+x.date+')')}
   if(!it.length&&!a.length)L2.push('','Nothing scheduled today.');L2.push('',`Updated ${hm()} · ${quoteOfDay(today)[0]}`);return L2.join('\n')}
 async function tgDigest(){const r0=await tgSend(digest()),c=tg();if(c.pin&&r0&&r0.message_id){try{await tgCall('pinChatMessage',{chat_id:c.chat.trim(),message_id:r0.message_id,disable_notification:true})}catch(e){}setTg({msg:{day:TODAY(),id:r0.message_id}})}return r0}
@@ -869,18 +897,24 @@ function imgModal(m){return`<div class="eyebrow">Lock screen image · ${fd(TODAY
 const SL=[['am','Morning','Sáng'],['pm','Afternoon','Chiều'],['eve','Evening','Tối'],['','Anytime','']];
 const slName=s=>(SL.find(x=>x[0]===s)||SL[3])[1];
 function slotOf(t,k){const l=L(t,k);if(l.s)return l.s==='any'?'':l.s;const v=t.kind==='once'&&t.dslot&&t.dslot[k];if(v)return v==='any'?'':v;return t.slot||''}
-function setSlot(t,k,s){const v=s||'any',def=t.slot||'';
+const slotX=x=>x.sid?x.slot:slotOf(x.t,x.k);
+function setSlot(t,k,s,sid){if(isSes(t)){for(const x of(sid?t.sessions.filter(y=>y.id===sid):sessOf(t,k)))x.s=s;return}const v=s||'any',def=t.slot||'';
   if(t.kind==='once'&&hasDays(t)){t.dslot=t.dslot||{};t.dslot[k]=s===def?'':v}else if(t.kind==='once')t.slot=s;else setLog(t,k,{s:s===def?'':v})}
 const isDaily=t=>t.kind==='repeat'&&(t.rule.type==='daily'||(t.rule.type==='interval'&&(+t.rule.every||1)===1));
 function dueTag(t,k){if(!t.due||t.doneAt)return'';const n=diff(TODAY(),t.due),c=n<0?'late':n<=(t.remind??state.settings.remind)?'warn':'';
   const txt=t.due===k?'due this day':n<0?`overdue ${sd(t.due)}`:`due ${DN[dow(t.due)]} ${sd(t.due)}`;return`<span class="due ${c}">⚑ ${txt}${n>=0?` · ${n===0?'today':n+'d left'}`:''}</span>`}
-function chip(x,drag){const t=x.t,p=proj(t.projectId);
-  return`<div class="pc ${x.done?'done':''}" style="--c:${esc(p?p.color:'')}" ${drag?`draggable="true" data-drag="pc" data-id="${t.id}" data-k="${x.k||''}"`:''}>
-  ${x.k?`<button class="cb sm ${x.done?'on':''}" data-a="tog" data-id="${t.id}" data-k="${x.k}" aria-label="Mark done"></button>`:''}
-  <div class="pt"><span data-a="${x.k?'occ':'open-task'}" data-id="${t.id}" ${x.k?`data-k="${x.k}"`:''}>${t.flag?'<span class="flag">⚑</span> ':''}${esc(t.title)}${t.kind==='repeat'?' <span class="rp">↻</span>':''}</span>
-  ${x.note?`<small>${esc(x.note)}</small>`:''}${dueTag(t,x.k)}</div></div>`}
+function miniDue(t,x){const parts=[];if(x.sid&&t.sessions.length>1){const ord=t.sessions.slice().sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:SO[a.s||'']-SO[b.s||'']);parts.push(`${ord.findIndex(y=>y.id===x.sid)+1}/${ord.length}`)}
+  let c='';if(t.due&&!t.doneAt){const n=diff(TODAY(),t.due);c=n<0?'late':n<=(t.remind??state.settings.remind)?'warn':'';parts.push(`⚑ ${t.due===x.k?'due this day':sd(t.due)}${n>=0&&t.due!==x.k?` · ${n}d`:''}`)}
+  return parts.length?`<span class="due ${c}" title="${t.due?esc('Deadline '+fd(t.due)):''}">${parts.join(' · ')}</span>`:''}
+function chip(x,drag){const t=x.t,p=proj(t.projectId),S=x.sid?` data-sid="${x.sid}"`:'';
+  const tray=!x.k,np=isSes(t)?t.sessions.length:0;
+  return`<div class="pc ${x.done?'done':''} ${tray?'src':''}" style="--c:${esc(p?p.color:'')}" ${drag?`draggable="true" data-drag="pc" data-id="${t.id}" data-k="${x.k||''}"${S}`:''}>
+  ${x.k?`<button class="cb sm ${x.done?'on':''}" data-a="tog" data-id="${t.id}" data-k="${x.k}"${S} aria-label="Mark done"></button>`:'<span class="grab" aria-hidden="true">⠿</span>'}
+  <div class="pt"><span data-a="${x.k?'occ':'open-task'}" data-id="${t.id}" ${x.k?`data-k="${x.k}"`:''}${S}>${t.flag?'<span class="flag">⚑</span> ':''}${esc(t.title)}${t.kind==='repeat'?' <span class="rp">↻</span>':''}</span>
+  ${x.note?`<small>${esc(x.note)}</small>`:''}${tray?`<span class="due">${np?`${plural(np,'session')} planned`:'not planned yet'}</span>${dueTag(t,'')}`:miniDue(t,x)}</div>
+  ${x.sid?`<button class="pcx" data-a="ses-del" data-id="${t.id}"${S} aria-label="Remove this session" title="Remove this session">×</button>`:''}</div>`}
 function planCells(k){const by={am:[],pm:[],eve:[],'':[]};
-  for(const x of items(k,false)){if(x.t.kind==='once'&&!hasDays(x.t))continue;if(isDaily(x.t)&&!ui.showDaily)continue;by[slotOf(x.t,x.k)].push(x)}
+  for(const x of items(k,false)){if(x.t.kind==='once'&&!hasDays(x.t))continue;if(isDaily(x.t)&&!ui.showDaily)continue;by[slotX(x)].push(x)}
   for(const s in by)by[s].sort((a,b)=>(a.done-b.done)||((a.t.order||0)-(b.t.order||0)));return by}
 function dueOn(k){const out=[];for(const t of state.tasks)if(live(t)&&t.kind==='once'&&!t.doneAt&&t.due===k)out.push(t);
   for(const p of state.projects)if(!p.archived&&p.end===k)out.push({project:p});return out}
@@ -890,7 +924,7 @@ function planView(){const days=[...Array(7)].map((_,i)=>add(ui.week,i)),today=TO
   const rows=SL.filter(s=>s[0]!==''||showAny||true);
   const dueHtml=k=>dueOn(k).map(t=>t.project?`<div class="dl proj">◆ ${esc(t.project.name)} ends</div>`:`<div class="dl ${diff(today,k)<0?'late':''}" data-a="open-task" data-id="${t.id}">⚑ ${esc(t.title)}${t.dueTime?' · '+t.dueTime:''}</div>`).join('');
   const cellHtml=(k,s)=>`<div class="pcell ${k===today?'td':''}" data-cell data-k="${k}" data-slot="${s}" data-a="cell-add">${cells[k][s].map(x=>chip(x,true)).join('')}<span class="padd">+</span></div>`;
-  const tray=state.tasks.filter(t=>live(t)&&t.kind==='once'&&!t.doneAt&&!hasDays(t)).sort((a,b)=>(a.due||'9')<(b.due||'9')?-1:1);
+  const tray=state.tasks.filter(t=>live(t)&&t.kind==='once'&&!t.doneAt).sort((a,b)=>(isSes(a)-isSes(b))||((a.due||'9')<(b.due||'9')?-1:1));
   const daily=state.tasks.filter(t=>live(t)&&isDaily(t));
   let grid;
   if(narrow){grid=days.map(k=>{const du=dueHtml(k),c=cells[k],n=SL.reduce((a,s)=>a+c[s[0]].length,0);
@@ -900,8 +934,8 @@ function planView(){const days=[...Array(7)].map((_,i)=>add(ui.week,i)),today=TO
     <span class="rh due-h">Deadlines</span>${days.map(k=>`<div class="pcell dcell ${k===today?'td':''}">${dueHtml(k)}</div>`).join('')}
     ${rows.map(([s,l,vn])=>`<span class="rh">${l}${vn?`<small>${vn}</small>`:''}</span>${days.map(k=>cellHtml(k,s)).join('')}`).join('')}</div>`;
   return`${grid}
-  ${tray.length?`<div class="lbl">Not planned yet · drag onto a day</div><div class="tray">${tray.map(t=>chip({t,k:'',done:false,note:''},true)).join('')}</div>`:''}
-  <p class="hint">${daily.length?`Daily tasks are hidden here (${daily.map(t=>esc(t.title)).join(', ')}) — <a class="lnk" data-a="toggle-daily">${ui.showDaily?'hide':'show'} them</a>. `:''}Drag a task to another day or part of the day; tap an empty cell to add a task there. On a phone, tap a task to change its day or part of day.</p>`}
+  ${tray.length?`<div class="lbl">Tasks to plan · drag onto the calendar — drop again to add another session</div><div class="tray">${tray.map(t=>chip({t,k:'',done:false,note:''},true)).join('')}</div>`:''}
+  <p class="hint">${daily.length?`Daily tasks are hidden here (${daily.map(t=>esc(t.title)).join(', ')}) — <a class="lnk" data-a="toggle-daily">${ui.showDaily?'hide':'show'} them</a>. `:''}Drag a task from the list below into any day and part of the day — drop it several times to split it into sessions over several days or several times a day. Drag a session to move it, × to remove it. On a phone, tap a task’s name → Sessions to add them.</p>`}
 
 function render(){
   memo=new Map();const y=scrollY;
@@ -913,10 +947,10 @@ let toastT;function toast(m){let el=$('.toast');if(!el){el=document.createElemen
 
 /* ---------- modals ---------- */
 const field='border:1px solid var(--line2);background:var(--ctl);border-radius:8px;min-height:40px;padding:6px 10px;font-size:16px';
-function newTask(pid){const today=TODAY();return{id:uid(),projectId:pid||(state.projects[0]||{}).id||null,title:'',kind:'once',due:'',dueTime:'',days:{},rule:{type:'daily',every:1,weekdays:[dow(today)],start:today,end:''},dayNotes:{},target:null,remind:null,flag:false,priority:0,notes:'',created:today,order:nextOrder()}}
+function newTask(pid){const today=TODAY();return{id:uid(),projectId:pid||(state.projects[0]||{}).id||null,title:'',kind:'once',due:'',dueTime:'',days:{},sessions:[],rule:{type:'daily',every:1,weekdays:[dow(today)],start:today,end:''},dayNotes:{},target:null,remind:null,flag:false,priority:0,notes:'',created:today,order:nextOrder()}}
 function openTask(t,isNew){const c=JSON.parse(JSON.stringify(t));c.rule=c.rule||newTask().rule;c.days=c.days||{};c.dayNotes=c.dayNotes||{};c.dslot=c.dslot||{};ui.modal={type:'task',d:c,isNew,wk:ui.week,del:false};renderModal(true)}
 function taskModal(m){const d=m.d,today=TODAY();
-  const wdays=[...Array(7)].map((_,i)=>add(m.wk,i));const daysSorted=Object.keys(d.days).sort();
+  const wdays=[...Array(7)].map((_,i)=>add(m.wk,i));if(d.kind==='once'){d.sessions=d.sessions||[];d.sessions.sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:SO[a.s||'']-SO[b.s||''])}const ss=d.sessions||[];
   const r=d.rule;const notesFor=r.type==='weekly'?(r.weekdays||[]).slice().sort():[1,2,3,4,5,6,7];
   return`<div class="eyebrow">${m.isNew?'New task':'Edit task'}</div>
   <input class="title" data-f="title" value="${esc(d.title)}" placeholder="Task name…" aria-label="Task name">
@@ -925,17 +959,17 @@ function taskModal(m){const d=m.d,today=TODAY();
   <div class="f"><span class="l">Part of day</span><div class="seg">${SL.map(([sl,l])=>`<button class="${(d.slot||'')===sl?'on':''}" data-a="m-slot" data-v="${sl}">${l}</button>`).join('')}</div><div class="hint">A rough time is enough — Week plan groups tasks into morning, afternoon and evening.</div></div>
   ${d.kind==='once'?`
   <div class="f"><label>Deadline</label><div class="row"><input type="date" data-f="due" value="${esc(d.due)}" aria-label="Deadline date"><input type="time" class="nf" style="width:130px" data-f="dueTime" value="${esc(d.dueTime)}" aria-label="Deadline time"></div></div>
-  <div class="f"><span class="l" style="display:flex;justify-content:space-between;align-items:center">Work days · ${daysSorted.length}<span><button class="ic" data-a="m-wk" data-d="-7" aria-label="Previous week">‹</button><span class="mono" style="font-size:11px">${sd(wdays[0])}–${sd(wdays[6])}</span><button class="ic" data-a="m-wk" data-d="7" aria-label="Next week">›</button></span></span>
-  <div class="wds">${wdays.map(k=>`<button class="${k in d.days?'on':''} ${k===today?'today':''}" data-a="m-day" data-k="${k}">${DN[dow(k)]}<small>${parse(k).getDate()}</small></button>`).join('')}</div>
-  ${daysSorted.map(k=>`<div class="dn" style="grid-template-columns:88px minmax(0,1fr) 118px auto"><b>${fd(k)}</b><input type="text" data-f="days.${k}" value="${esc(d.days[k])}" placeholder="what to do that day…" style="${field}" aria-label="Plan for ${fd(k)}"><select data-f="dslot.${k}" style="${field}" aria-label="Part of day on ${fd(k)}">${[['','default'],['am','Morning'],['pm','Afternoon'],['eve','Evening'],['any','Anytime']].map(([v,l])=>`<option value="${v}" ${(d.dslot[k]||'')===v?'selected':''}>${l}</option>`).join('')}</select><button class="ic" data-a="m-rmday" data-k="${k}" aria-label="Remove day">×</button></div>`).join('')}
-  <div class="hint">Each work day is its own checkbox; the task completes when all are ticked. Use ‹ › to pick days in other weeks.</div></div>`:`
+  <div class="f"><span class="l" style="display:flex;justify-content:space-between;align-items:center">Sessions · ${ss.length}<span><button class="ic" data-a="m-wk" data-d="-7" aria-label="Previous week">‹</button><span class="mono" style="font-size:11px">${sd(wdays[0])}–${sd(wdays[6])}</span><button class="ic" data-a="m-wk" data-d="7" aria-label="Next week">›</button></span></span>
+  <div class="wds">${wdays.map(k=>{const n=ss.filter(x=>x.d===k).length;return`<button class="${n?'on':''} ${k===today?'today':''}" data-a="m-addses" data-k="${k}" title="Add a session on ${fd(k)}">${DN[dow(k)]}<small>${parse(k).getDate()}${n>1?' · '+n:''}</small></button>`}).join('')}</div>
+  ${ss.map((x,i)=>`<div class="dn" style="grid-template-columns:84px 116px minmax(0,1fr) auto"><b>${fd(x.d)}</b><select data-f="sessions.${i}.s" style="${field}" aria-label="Part of day">${SL.map(([v,l])=>`<option value="${v}" ${(x.s||'')===v?'selected':''}>${l}</option>`).join('')}</select><input type="text" data-f="sessions.${i}.n" value="${esc(x.n||'')}" placeholder="what to do in this session…" style="${field}" aria-label="Plan for this session"><button class="ic" data-a="m-rmses" data-v="${i}" aria-label="Remove session">×</button></div>`).join('')}
+  <div class="hint">Tap a day to add a session; tap it again for another session that day (e.g. morning and evening). Each session is its own checkbox — the task is done when all are ticked.</div></div>`:`
   <div class="f"><span class="l">Repeat</span><div class="seg">${[['daily','Daily'],['interval','Every N days'],['weekly','Weekdays'],['monthly','Monthly']].map(([v,l])=>`<button class="${r.type===v?'on':''}" data-a="m-type" data-v="${v}">${l}</button>`).join('')}</div></div>
   ${r.type==='interval'||r.type==='weekly'?`<div class="f"><label>${r.type==='interval'?'Every … days':'Every … weeks'}</label><input type="number" min="1" data-f="rule.every" value="${r.every||1}"></div>`:''}
   ${r.type==='weekly'?`<div class="f"><span class="l">On</span><div class="wds">${[1,2,3,4,5,6,7].map(w=>`<button class="${(r.weekdays||[]).includes(w)?'on':''}" data-a="m-wd" data-v="${w}">${DN[w]}</button>`).join('')}</div></div>`:''}
   <div class="f"><label>Start → end (end optional)</label><div class="row"><input type="date" data-f="rule.start" value="${esc(r.start)}" aria-label="Start"><input type="date" data-f="rule.end" value="${esc(r.end||'')}" aria-label="End"></div></div>
   <div class="f"><span class="l">What to do on each day</span>${notesFor.map(w=>`<div class="dn" style="grid-template-columns:88px minmax(0,1fr)"><b>${DNL[w]}</b><input type="text" data-f="dayNotes.${w}" value="${esc(d.dayNotes[w]||'')}" placeholder="${r.type==='weekly'?'plan for this session…':'(optional)'}" style="${field}" aria-label="Plan for ${DNL[w]}"></div>`).join('')}
   <div class="hint">These notes apply every week. For a note on one specific date, tap ✎ next to the task on that day.</div></div>`}
-  <div class="f"><label class="chk"><input type="checkbox" data-a="m-target" ${d.target?'checked':''}> Daily target ${d.kind==='repeat'?'each time':'per work day'} (e.g. 20 words, 60 minutes)</label>
+  <div class="f"><label class="chk"><input type="checkbox" data-a="m-target" ${d.target?'checked':''}> Target ${d.kind==='repeat'?'each time':'per session'} (e.g. 20 words, 60 minutes)</label>
   ${d.target?`<div class="row" style="margin-top:8px"><input type="number" min="1" data-f="target.amount" value="${d.target.amount}" aria-label="Target amount"><input type="text" data-f="target.unit" value="${esc(d.target.unit)}" placeholder="unit" aria-label="Unit"></div>`:''}</div>
   <div class="f"><div class="row"><div><label>Remind days before</label><input type="number" min="0" data-f="remind" value="${d.remind??''}" placeholder="default ${state.settings.remind}"></div>
   <div><span class="l">Priority</span><div class="seg">${['–','!','!!','!!!'].map((l,i)=>`<button class="${(d.priority||0)===i?'on':''}" data-a="m-pri" data-v="${i}">${l}</button>`).join('')}</div></div></div>
@@ -1029,7 +1063,8 @@ function sample(){const t0=TODAY(),mon=monday(t0);let seed=7;const rnd=()=>(seed
     {id:'s11',projectId:'p4',title:'Dựng khung project',kind:'once',due:add(t0,-6),days:{},doneAt:add(t0,-7)}];
   const log={};for(const t of T){if(t.kind!=='repeat')continue;for(let k=t.rule.start;k<t0;k=add(k,1)){if(!baseOccurs(t,k))continue;const ok=rnd()<t._p;
       if(t.target){const v=ok?t.target.amount:Math.round(t.target.amount*rnd()*.8);if(v)log[t.id+'|'+k]={v}}else if(ok)log[t.id+'|'+k]={d:1}}delete t._p}
-  const base=nextOrder();T.forEach((t,i)=>Object.assign(t,Object.assign(newTask(t.projectId),t,{order:base+i})));
+  const base=nextOrder();T.forEach((t,i)=>{Object.assign(t,Object.assign(newTask(t.projectId),t,{order:base+i}));if(t.kind==='once'){t.sessions=Object.keys(t.days||{}).sort().map(k=>({id:uid(),d:k,s:t.slot||'',n:t.days[k]||'',done:false,v:0}));syncDays(t)}});
+  const s7=T.find(t=>t.id==='s7');if(s7){s7.sessions.push({id:uid(),d:add(t0,3),s:'eve',n:'So sánh kết quả, ghi chú',done:false,v:0});syncDays(s7)}
   state.rewards=(state.rewards||[]).concat([{id:'sr1',pts:500,text:'Trà sữa cuối tuần',claimed:''},{id:'sr2',pts:1500,text:'Mua một cuốn sách mới',claimed:''}]);
   state.projects=state.projects.concat(P);state.tasks=state.tasks.concat(T);Object.assign(state.log,log);state.sample=true;if(!state.lastWeek)state.lastWeek=monday(t0);save()}
 function clearSample(){const ids=new Set(['p1','p2','p3','p4']);state.projects=state.projects.filter(p=>!ids.has(p.id));
@@ -1046,13 +1081,13 @@ document.addEventListener('click',async e=>{
     case'view':ui.view=v;ui.modal=null;try{location.hash=v}catch(x){}render();scrollTo(0,0);break;
     case'focus':ui.focus=k;ui.allDays=false;render();break;
     case'all':ui.allDays=!ui.allDays;render();break;
-    case'tog':{const t=task(id);if(!t)break;const b0=dayStats(k),st0=streakInfo();toggle(t,k);memo=new Map();const b1=dayStats(k);save();
+    case'tog':{const t=task(id);if(!t)break;const b0=dayStats(k),st0=streakInfo();toggle(t,k,el.dataset.sid);memo=new Map();const b1=dayStats(k);save();
       if(k===TODAY()){if(b1.n&&b1.d===b1.n&&b0.d<b0.n){toast('Perfect day — +20 bonus!');celebrate()}else if(b1.met&&!b0.met)toast(`Streak kept — ${streakInfo().cur} days`)}break}
     case'tog-task':{const t=task(id);if(t){t.doneAt=t.doneAt?null:TODAY();save();if(t.doneAt)toast(`Done — +${10+5*(t.priority||0)+(t.flag?5:0)} pts`)}break}
-    case'inc':{const t=task(id);if(t){setVal(t,k,(+L(t,k).v||0)+(+el.dataset.d));save()}break}
+    case'inc':{const t=task(id);if(t){const sx=el.dataset.sid&&t.sessions.find(y=>y.id===el.dataset.sid);setVal(t,k,(sx?+sx.v||0:+L(t,k).v||0)+(+el.dataset.d),el.dataset.sid);save()}break}
     case'open-task':{const t=task(id);if(t)openTask(t,false);break}
     case'new-task':openTask(newTask(id),true);break;
-    case'occ':{const t=task(id);ui.modal={type:'occ',id,k,n:L(t,k).n||'',to:add(k,1),slot:slotOf(t,k),slot0:slotOf(t,k)};renderModal(true);break}
+    case'occ':{const t=task(id),sid=el.dataset.sid,sx=sid&&(t.sessions||[]).find(y=>y.id===sid);ui.modal=sx?{type:'occ',id,k,sid,n:sx.n||'',to:add(k,1),slot:sx.s||'',slot0:sx.s||''}:{type:'occ',id,k,n:L(t,k).n||'',to:add(k,1),slot:slotOf(t,k),slot0:slotOf(t,k)};renderModal(true);break}
     case'new-proj':ui.modal={type:'proj',isNew:true,d:{id:uid(),name:'',color:COLORS[state.projects.length%COLORS.length],start:TODAY(),end:'',notes:''}};renderModal(true);break;
     case'edit-proj':{const p=proj(id);if(p){ui.modal={type:'proj',d:JSON.parse(JSON.stringify(p))};renderModal()}break}
     case'showdone':ui.showDone[id]=!ui.showDone[id];render();break;
@@ -1072,8 +1107,9 @@ document.addEventListener('click',async e=>{
     case'm-kind':m.d.kind=v;renderModal();break;
     case'm-type':m.d.rule.type=v;if(v==='weekly'&&!(m.d.rule.weekdays||[]).length)m.d.rule.weekdays=[dow(m.d.rule.start||TODAY())];renderModal();break;
     case'm-wd':{const w=+v,ws=m.d.rule.weekdays||(m.d.rule.weekdays=[]);const i=ws.indexOf(w);i<0?ws.push(w):ws.splice(i,1);renderModal();break}
-    case'm-day':if(k in m.d.days)delete m.d.days[k];else m.d.days[k]='';renderModal();break;
-    case'm-rmday':delete m.d.days[k];renderModal();break;
+    case'm-addses':{const used=m.d.sessions.filter(x=>x.d===k).map(x=>x.s||'');const s0=used.length?(['am','pm','eve'].find(x=>!used.includes(x))||''):(m.d.slot||'');m.d.sessions.push({id:uid(),d:k,s:s0,n:'',done:false,v:0});renderModal();break}
+    case'm-rmses':m.d.sessions.splice(+v,1);renderModal();break;
+    case'ses-del':{const t=task(id);if(t&&t.sessions){t.sessions=t.sessions.filter(x=>x.id!==el.dataset.sid);syncDays(t);if(t.sessions.length)doneCheck(t);save();toast('Session removed')}break}
     case'm-wk':m.wk=add(m.wk,+el.dataset.d);renderModal();break;
     case'm-target':m.d.target=el.checked?{amount:m.d.kind==='repeat'?30:10,unit:m.d.kind==='repeat'?'min':'pages'}:null;renderModal();break;
     case'm-flag':m.d.flag=el.checked;break;
@@ -1081,7 +1117,7 @@ document.addEventListener('click',async e=>{
     case'm-pri':m.d.priority=+v;renderModal();break;
     case'm-color':m.d.color=v;renderModal();break;
     case'm-pause':{const t=task(m.d.id);if(t){t.paused=!t.paused;ui.modal=null;save();toast(t.paused?'Repeating task paused':'Resumed')}break}
-    case'm-move':{const t=task(m.id);if(t&&m.to&&moveOcc(t,m.k,m.to)){ui.modal=null;save();toast('Moved to '+fd(m.to))}break}
+    case'm-move':{const t=task(m.id);if(t&&m.to&&(m.sid?moveSes(t,m.sid,m.to):moveOcc(t,m.k,m.to))){ui.modal=null;save();toast('Moved to '+fd(m.to))}break}
     case'm-del':m.del=true;renderModal();break;
     case'm-delok':
       if(m.type==='task'){state.tasks=state.tasks.filter(t=>t.id!==m.d.id);for(const x in state.log)if(x.startsWith(m.d.id+'|'))delete state.log[x]}
@@ -1106,7 +1142,7 @@ document.addEventListener('click',async e=>{
     case'm-slot':m.d.slot=v;renderModal();break;
     case'o-slot':m.slot=v;renderModal();break;
     case'cell-add':{if(e.target!==el&&!e.target.classList.contains('padd'))break;if(!state.projects.length){toast('Add a project first');break}
-      const t=newTask();t.days={[k]:''};t.dslot={};t.slot=el.dataset.slot||'';openTask(t,true);break}
+      const t=newTask();t.slot=el.dataset.slot||'';t.sessions=[{id:uid(),d:k,s:t.slot,n:'',done:false,v:0}];syncDays(t);openTask(t,true);break}
     /* motivation */
     case'rw-add':{const p=+($('#rw-pts')||{}).value,tx=(($('#rw-text')||{}).value||'').trim();if(!p||!tx){toast('Enter XP and a reward');break}state.rewards.push({id:uid(),pts:p,text:tx,claimed:''});save();break}
     case'rw-claim':{const r2=state.rewards.find(x=>x.id===id);if(r2){r2.claimed=TODAY();save();toast('Enjoy it — you earned it!');celebrate()}break}
@@ -1131,11 +1167,11 @@ function saveModal(){const m=ui.modal,d=m.d;
     if(d.target){d.target.amount=Math.max(1,+d.target.amount||1);d.target.unit=d.target.unit||''}
     d.remind=d.remind===''||d.remind==null?null:Math.max(0,+d.remind);
     for(const w in d.dayNotes)if(!d.dayNotes[w])delete d.dayNotes[w];
-    if(d.kind==='once'&&hasDays(d)&&!d.doneAt&&allDaysDone(d))d.doneAt=TODAY();
+    if(d.kind==='once'){d.sessions=d.sessions||[];syncDays(d);if(d.sessions.length&&!d.doneAt&&d.sessions.every(x=>sesDone(d,x)))d.doneAt=TODAY()}
     const i=state.tasks.findIndex(t=>t.id===d.id);if(i<0)state.tasks.push(d);else state.tasks[i]=d}
   else if(m.type==='proj'){d.name=(d.name||'').trim();if(!d.name){toast('Give the project a name');return}if(d.end&&d.start&&d.end<d.start){toast('End date is before start date');return}
     const i=state.projects.findIndex(p=>p.id===d.id);if(i<0)state.projects.push(d);else state.projects[i]=d}
-  else if(m.type==='occ'){const t=task(m.id);setLog(t,m.k,{n:(m.n||'').trim()});if(m.slot!==m.slot0)setSlot(t,m.k,m.slot)}
+  else if(m.type==='occ'){const t=task(m.id);if(m.sid){const x=t.sessions.find(y=>y.id===m.sid);if(x){x.n=(m.n||'').trim();x.s=m.slot;syncDays(t)}}else{setLog(t,m.k,{n:(m.n||'').trim()});if(m.slot!==m.slot0)setSlot(t,m.k,m.slot)}}
   ui.modal=null;save()}
 let jT;
 document.addEventListener('input',e=>{const el=e.target;
@@ -1146,7 +1182,7 @@ document.addEventListener('input',e=>{const el=e.target;
   if(el.dataset.f&&ui.modal){const tgt=ui.modal.type==='occ'?ui.modal:ui.modal.d;setPath(tgt,el.dataset.f,el.type==='number'&&el.value!==''?+el.value:el.value)}});
 document.addEventListener('change',e=>{const el=e.target;
   if(el.hasAttribute('data-jump')&&el.value){ui.week=monday(el.value);ui.focus=el.value;ui.allDays=false;render();return}
-  if(el.hasAttribute('data-val')){const t=task(el.dataset.id);if(t){setVal(t,el.dataset.k,+el.value||0);save()}}
+  if(el.hasAttribute('data-val')){const t=task(el.dataset.id);if(t){setVal(t,el.dataset.k,+el.value||0,el.dataset.sid);save()}}
   if(el.hasAttribute('data-import')&&el.files[0]){const fr=new FileReader();fr.onload=()=>{try{const d=JSON.parse(fr.result);if(!Array.isArray(d.projects)||!Array.isArray(d.tasks))throw 0;adopt(d);ui.modal=null;save();toast('Data imported')}catch(x){toast('That file isn’t a planner backup')}};fr.readAsText(el.files[0])}});
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&ui.modal){ui.modal=null;render();return}
@@ -1165,7 +1201,7 @@ function dropTarget(el){if(!drag||!el||!el.closest)return null;
   if(drag.type==='proj')return el.closest('.proj[data-pid]');return null}
 const clearOver=()=>document.querySelectorAll('.over,.dragging').forEach(x=>x.classList.remove('over','dragging'));
 document.addEventListener('dragstart',e=>{const h=e.target.closest&&e.target.closest('[data-drag]');if(!h)return;
-  drag={type:h.dataset.drag,id:h.dataset.id,k:h.dataset.k};const row=h.closest('.item,.trow,.proj');
+  drag={type:h.dataset.drag,id:h.dataset.id,k:h.dataset.k,sid:h.dataset.sid};const row=h.closest('.item,.trow,.proj');
   try{e.dataTransfer.setData('text/plain',drag.id);e.dataTransfer.effectAllowed='move';if(row)e.dataTransfer.setDragImage(row,16,16)}catch(x){}
   if(row)setTimeout(()=>row.classList.add('dragging'),0)});
 document.addEventListener('dragover',e=>{const t=dropTarget(e.target);if(!t)return;e.preventDefault();try{e.dataTransfer.dropEffect='move'}catch(x){}
@@ -1173,9 +1209,10 @@ document.addEventListener('dragover',e=>{const t=dropTarget(e.target);if(!t)retu
 document.addEventListener('dragend',()=>{drag=null;clearOver()});
 document.addEventListener('drop',e=>{const t=dropTarget(e.target);if(!t||!drag)return;e.preventDefault();const d=drag;drag=null;clearOver();
   if(d.type==='pc'){const tk=task(d.id),to=t.dataset.k,sl=t.dataset.slot||'';if(!tk)return;
-    if(!d.k){tk.days={[to]:''};tk.dslot={};if(sl!==(tk.slot||''))tk.dslot[to]=sl||'any'}else{if(to!==d.k&&!moveOcc(tk,d.k,to))return;setSlot(tk,to,sl)}
+    if(!d.k){addSes(tk,to,sl);save();toast(`Session added · ${fd(to)} · ${slName(sl)} (${plural(tk.sessions.length,'session')})`);return}
+    if(d.sid)moveSes(tk,d.sid,to,sl);else{if(to!==d.k&&!moveOcc(tk,d.k,to))return;setSlot(tk,to,sl)}
     save();toast(fd(to)+' · '+slName(sl));return}
-  if(d.type==='occ'){const tk=task(d.id),to=t.dataset.dropday;if(tk&&moveOcc(tk,d.k,to)){save();toast('Moved to '+fd(to))}return}
+  if(d.type==='occ'){const tk=task(d.id),to=t.dataset.dropday;if(tk&&(d.sid?moveSes(tk,d.sid,to):moveOcc(tk,d.k,to))){save();toast('Moved to '+fd(to))}return}
   if(d.type==='task'){const tk=task(d.id);if(!tk)return;
     if(t.classList.contains('trow')){const tt=task(t.dataset.id);if(!tt||tt.id===tk.id)return;tk.projectId=tt.projectId;
       const list=state.tasks.filter(x=>x.projectId===tt.projectId&&x!==tk).sort((a,b)=>(a.order||0)-(b.order||0));list.splice(list.indexOf(tt),0,tk);list.forEach((x,i)=>x.order=i+1)}
